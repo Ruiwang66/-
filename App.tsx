@@ -1,25 +1,53 @@
+
 import React, { useState, useCallback, useEffect } from 'react';
 import { GameStatus, Pokemon, TurnResult, ElementType, Move } from './types';
-import { STARTER_POKEMON, OPPONENT_POOL, TYPE_CONFIG } from './constants';
+import { STARTER_POKEMON, OPPONENT_POOL, TYPE_CONFIG, GAME_TYPE_CHART, getEffectiveness } from './constants';
 import { calculateTurn } from './services/geminiService';
 import { audioService } from './services/audioService';
 import HealthBar from './components/HealthBar';
 import BattleLog from './components/BattleLog';
 import DamageFloater from './components/DamageFloater';
 import SkillEffect from './components/SkillEffect';
+import Pokedex from './components/Pokedex';
+import PokemonCenter from './components/PokemonCenter';
+import HelpModal from './components/HelpModal';
+import LevelUpModal from './components/LevelUpModal';
 
-// Helper to clone pokemon so we don't mutate constants
+// Helper to clone pokemon
 const clonePokemon = (p: Pokemon) => JSON.parse(JSON.stringify(p));
 
+// --- LEVEL CONFIGURATION ---
+const CHAPTERS = [
+  { id: 1, title: '第一章：新手之路', levels: 7, desc: '踏上旅程，挑战初级训练家。', bg: 'bg-green-900', color: 'text-green-400' },
+  { id: 2, title: '第二章：精英挑战', levels: 10, desc: '面对进化后的强敌。', bg: 'bg-blue-900', color: 'text-blue-400' },
+  { id: 3, title: '第三章：巅峰对决', levels: 11, desc: '传说中的宝可梦在等待...', bg: 'bg-purple-900', color: 'text-purple-400' },
+];
+
 export default function App() {
-  const [gameStatus, setGameStatus] = useState<GameStatus>(GameStatus.SELECTING);
+  const [gameStatus, setGameStatus] = useState<GameStatus>(GameStatus.MAIN_MENU);
+  
+  // Game Progress State
+  const [unlockedChapter, setUnlockedChapter] = useState(1);
+  const [unlockedLevel, setUnlockedLevel] = useState(1);
+  const [currentChapter, setCurrentChapter] = useState(1); // Currently selected chapter tab
+  const [selectedLevel, setSelectedLevel] = useState(1);   // The level we are about to play
+  
+  // Persistent Player State
+  const [playerRoster, setPlayerRoster] = useState<Pokemon[]>(STARTER_POKEMON.map(p => clonePokemon(p)));
+  const [coins, setCoins] = useState<number>(500);
+
   const [playerPokemon, setPlayerPokemon] = useState<Pokemon | null>(null);
   const [opponentPokemon, setOpponentPokemon] = useState<Pokemon | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
+  
+  // Animation States
   const [playerAnim, setPlayerAnim] = useState('');
   const [opponentAnim, setOpponentAnim] = useState('');
+  
   const [isMuted, setIsMuted] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showNotice, setShowNotice] = useState(false); // Announcement Modal State
   
   // Floating Damage State
   const [playerDamage, setPlayerDamage] = useState<number>(0);
@@ -31,7 +59,13 @@ export default function App() {
     type: ElementType;
   } | null>(null);
 
-  // Initialize audio on first user interaction
+  // Level Up Modal State
+  const [showLevelUp, setShowLevelUp] = useState<{
+    oldStats: Pokemon;
+    newStats: Pokemon;
+  } | null>(null);
+
+  // Initialize audio
   useEffect(() => {
     const handleInteraction = () => {
       audioService.init();
@@ -41,30 +75,124 @@ export default function App() {
     return () => window.removeEventListener('click', handleInteraction);
   }, []);
 
+  // BGM Management
+  useEffect(() => {
+    if (gameStatus === GameStatus.BATTLE) {
+      audioService.startBattleBGM();
+    } else if (gameStatus === GameStatus.GAME_OVER) {
+       // Stop BGM handled in victory/defeat logic
+    } else {
+      audioService.startMenuBGM();
+    }
+  }, [gameStatus]);
+
   const toggleMute = () => {
     const muted = audioService.toggleMute();
     setIsMuted(muted);
   };
 
-  // Start Game
-  const startGame = (starter: Pokemon) => {
-    audioService.init(); // Ensure init if not already
-    const player = clonePokemon(starter);
+  const handleStartGameClick = () => {
+    setGameStatus(GameStatus.SELECTING);
+  };
+
+  const handleSelectPartner = (id: number) => {
+    // Set the active pokemon for the session
+    const p = playerRoster.find(r => r.id === id);
+    if (p) {
+        setPlayerPokemon(clonePokemon(p));
+        // Go to Level Select instead of Battle directly
+        setGameStatus(GameStatus.LEVEL_SELECT);
+    }
+  };
+
+  // Helper to filter opponents based on chapter difficulty
+  const getOpponentForLevel = (chapter: number, level: number) => {
+      // Logic to filter the pool based on complexity
+      // Chapter 1: Basic Pokemon (IDs usually lower or first stage)
+      // Chapter 2: Mid Evolutions
+      // Chapter 3: High stats / Legends
+      
+      let eligiblePool = OPPONENT_POOL;
+
+      if (chapter === 1) {
+          // Filter for generally weaker/un-evolved mons (Heuristic: MaxHP < 120 or ID is a starter base)
+          eligiblePool = OPPONENT_POOL.filter(p => p.maxHp < 130 && p.name !== '超梦 (Mewtwo)');
+      } else if (chapter === 2) {
+          // Mid range
+          eligiblePool = OPPONENT_POOL.filter(p => p.maxHp >= 110 && p.name !== '超梦 (Mewtwo)');
+      } else {
+          // All allowed, including bosses
+          eligiblePool = OPPONENT_POOL;
+      }
+
+      const template = eligiblePool[Math.floor(Math.random() * eligiblePool.length)];
+      const enemy = clonePokemon(template);
+
+      // --- DYNAMIC SCALING ALGORITHM ---
+      // Base Level Calculation:
+      // Ch1: 3 + Level
+      // Ch2: 15 + Level*1.5
+      // Ch3: 35 + Level*2
+      let targetLevel = 5;
+      if (chapter === 1) targetLevel = 2 + level; 
+      else if (chapter === 2) targetLevel = 15 + (level * 1.5);
+      else targetLevel = 40 + (level * 3);
+
+      targetLevel = Math.floor(targetLevel);
+
+      // Stat Multiplier based on level difference from base
+      const levelDiff = Math.max(0, targetLevel - enemy.level);
+      
+      enemy.level = targetLevel;
+      enemy.maxHp += levelDiff * 12;
+      enemy.currentHp = enemy.maxHp;
+      enemy.attack += levelDiff * 2.5;
+      enemy.defense += levelDiff * 2;
+
+      // Boss levels (Last level of chapter)
+      const isBoss = (chapter === 1 && level === 7) || (chapter === 2 && level === 10) || (chapter === 3 && level === 11);
+      if (isBoss) {
+          enemy.name = "👑 " + enemy.name;
+          enemy.maxHp = Math.floor(enemy.maxHp * 1.5);
+          enemy.currentHp = enemy.maxHp;
+          enemy.attack = Math.floor(enemy.attack * 1.2);
+      }
+
+      return enemy;
+  };
+
+  const startLevelBattle = (chapter: number, level: number) => {
+    if (!playerPokemon) return;
     
-    // Pick random opponent that isn't the player
-    let randomOpponent;
-    do {
-      randomOpponent = clonePokemon(OPPONENT_POOL[Math.floor(Math.random() * OPPONENT_POOL.length)]);
-    } while (randomOpponent.id === player.id);
+    // Refresh player from roster to ensure latest stats
+    const rosterMon = playerRoster.find(r => r.id === playerPokemon.id);
+    if (rosterMon) {
+        const p = clonePokemon(rosterMon);
+        p.currentHp = p.maxHp; // Full heal start
+        setPlayerPokemon(p);
+    }
+
+    const enemy = getOpponentForLevel(chapter, level);
+    setOpponentPokemon(enemy);
     
-    setPlayerPokemon(player);
-    setOpponentPokemon(randomOpponent);
-    setLogs([`遭遇了野生的 ${randomOpponent.name}!`, `去吧! ${player.name}, 决定就是你了!`]);
+    setSelectedLevel(level);
+    setCurrentChapter(chapter); // Sync view
+
+    setLogs([`进入 ${chapter}-${level} 关卡!`, `遭遇了 ${enemy.name} (Lv.${enemy.level})!`]);
     setGameStatus(GameStatus.BATTLE);
-    audioService.startBattleBGM();
     setPlayerDamage(0);
     setOpponentDamage(0);
     setActiveEffect(null);
+  };
+
+  const handleUpdatePokemon = (updatedPokemon: Pokemon, cost: number, originalId?: number) => {
+    if (coins < cost) return;
+
+    setCoins(prev => prev - cost);
+    setPlayerRoster(prev => prev.map(item => {
+      const targetId = originalId !== undefined ? originalId : updatedPokemon.id;
+      return item.id === targetId ? updatedPokemon : item;
+    }));
   };
 
   const handleMove = useCallback(async (moveName: string, moveType: ElementType) => {
@@ -76,377 +204,511 @@ export default function App() {
 
     setLogs(prev => [...prev, `... ${playerPokemon.name} 正在准备 ${moveName} ...`]);
 
-    // 1. Player Attack Lunge Animation
-    setPlayerAnim('animate-lunge-right');
+    // 1. Player Attack Sequence
+    setPlayerAnim('animate-charge');
+    await new Promise(r => setTimeout(r, 300));
+    setPlayerAnim('animate-attack-right'); 
     audioService.playAttackSound();
-    
-    // Wait for lunge to reach target
-    await new Promise(r => setTimeout(r, 200));
-
-    // 2. Trigger Skill Effect on Opponent
+    await new Promise(r => setTimeout(r, 250));
     setActiveEffect({ target: 'opponent', type: moveType });
-    await new Promise(r => setTimeout(r, 400)); // Wait for effect to play out a bit
+    await new Promise(r => setTimeout(r, 300));
+    setPlayerAnim(''); 
     setActiveEffect(null);
-
-    setPlayerAnim(''); // Reset attack anim
 
     try {
       const result: TurnResult = await calculateTurn(playerPokemon, opponentPokemon, moveName);
       
-      // 3. Opponent Takes Damage Effect
+      // 2. Opponent Hit
       if (result.damageToOpponent > 0) {
-        setOpponentAnim('animate-shake animate-flash-red');
-        setOpponentDamage(result.damageToOpponent); // Trigger floating number
+        setOpponentAnim('animate-hit');
+        setOpponentDamage(result.damageToOpponent);
         audioService.playHitSound();
-        setTimeout(() => setOpponentAnim(''), 500);
+        await new Promise(r => setTimeout(r, 500));
+        setOpponentAnim('');
       }
 
-      setOpponentPokemon(prev => prev ? { ...prev, currentHp: prev.currentHp - result.damageToOpponent } : null);
+      const newOpponentHp = Math.max(0, (opponentPokemon?.currentHp || 0) - result.damageToOpponent);
+      setOpponentPokemon(prev => prev ? { ...prev, currentHp: newOpponentHp } : null);
       setLogs(prev => [...prev, ...result.logMessages]);
 
-      // Check early win
-      if (result.isGameOver && result.winner === 'player') {
-         audioService.playVictorySound();
+      // --- WIN CONDITION ---
+      if (newOpponentHp <= 0 || (result.isGameOver && result.winner === 'player')) {
+         
+         // Logic: Unlock Next Level
+         const currentChapConfig = CHAPTERS.find(c => c.id === currentChapter);
+         let nextUnlockedLvl = unlockedLevel;
+         let nextUnlockedChap = unlockedChapter;
+
+         if (currentChapter === unlockedChapter && selectedLevel === unlockedLevel) {
+            // We just beat the furthest unlocked level
+            if (currentChapConfig && selectedLevel >= currentChapConfig.levels) {
+                // Beat the boss of this chapter
+                if (currentChapter < 3) {
+                    nextUnlockedChap = currentChapter + 1;
+                    nextUnlockedLvl = 1; // Reset to level 1 of next chapter
+                    setLogs(prev => [...prev, `🎉 恭喜通关 ${currentChapConfig.title}！解锁下一章！`]);
+                } else {
+                    setLogs(prev => [...prev, `🏆 恭喜你通关了整个游戏！`]);
+                }
+            } else {
+                nextUnlockedLvl = selectedLevel + 1;
+                setLogs(prev => [...prev, `🔓 关卡 ${currentChapter}-${nextUnlockedLvl} 已解锁！`]);
+            }
+            setUnlockedChapter(nextUnlockedChap);
+            setUnlockedLevel(nextUnlockedLvl);
+         }
+
+         // Rewards
+         let baseXP = 50 * currentChapter + (selectedLevel * 10);
+         let baseCoin = 50 * currentChapter + (selectedLevel * 5);
+         
+         setCoins(prev => prev + baseCoin);
+         setLogs(prev => [...prev, "🏆 战斗胜利!", `获得 ${baseCoin} 金币!`, `获得 ${baseXP} 经验值!`]);
+         
+         // Update Roster & Check Level Up
+         const oldStats = { ...playerPokemon };
+         let newStats = { ...playerPokemon };
+         
+         setPlayerRoster(prevRoster => {
+            return prevRoster.map(p => {
+              if (p.id === playerPokemon.id) {
+                const updated = { ...p };
+                updated.xp += baseXP;
+                // Level Up Logic loop (in case multiple levels)
+                while (updated.xp >= updated.toNextLevel) {
+                   updated.level += 1;
+                   updated.xp -= updated.toNextLevel;
+                   updated.toNextLevel = Math.floor(updated.toNextLevel * 1.2);
+                   updated.maxHp += 10; // Stat growth
+                   updated.attack += 2;
+                   updated.defense += 2;
+                }
+                newStats = { ...updated };
+                return updated;
+              }
+              return p;
+            });
+         });
+
+         if (newStats.level > oldStats.level) {
+             audioService.playLevelUpSound();
+             setShowLevelUp({ oldStats, newStats });
+         } else {
+             audioService.playVictorySound();
+         }
+
          setGameStatus(GameStatus.GAME_OVER);
-         setLogs(prev => [...prev, "🏆 恭喜! 你赢了!"]);
          setIsProcessing(false);
          return;
       }
 
-      // Wait a moment before opponent retaliation
-      await new Promise(r => setTimeout(r, 1000));
-      setOpponentDamage(0); // Reset floater
+      await new Promise(r => setTimeout(r, 800));
+      setOpponentDamage(0); 
 
-      // 4. Opponent Attack Sequence (if not fainted)
-      if (!result.isGameOver && result.damageToPlayer >= 0) {
-         // Determine Opponent Move Type (Simple approximation since AI returns name but not type directly here)
-         // Ideally calculateTurn returns the full move object or type, but for now we can infer or use Normal/Random
+      // 3. Opponent Attack
+      if (newOpponentHp > 0) {
          const oppMove = opponentPokemon.moves.find(m => m.name === result.opponentMoveName);
          const oppMoveType = oppMove ? oppMove.type : ElementType.Normal;
 
-         setOpponentAnim('animate-lunge-left');
+         setOpponentAnim('animate-charge');
+         await new Promise(r => setTimeout(r, 300));
+         setOpponentAnim('animate-attack-left');
          audioService.playAttackSound();
-         
-         await new Promise(r => setTimeout(r, 200));
-
-         // Trigger Opponent Skill Effect on Player
+         await new Promise(r => setTimeout(r, 250));
          setActiveEffect({ target: 'player', type: oppMoveType });
-         await new Promise(r => setTimeout(r, 400));
-         setActiveEffect(null);
-         
+         await new Promise(r => setTimeout(r, 300));
          setOpponentAnim('');
+         setActiveEffect(null);
 
-         // 5. Player Takes Damage Effect
          if (result.damageToPlayer > 0) {
-             setPlayerAnim('animate-shake animate-flash-red');
-             setPlayerDamage(result.damageToPlayer); // Trigger floating number
+             setPlayerAnim('animate-hit');
+             setPlayerDamage(result.damageToPlayer);
              audioService.playHitSound();
-             setTimeout(() => setPlayerAnim(''), 500);
+             await new Promise(r => setTimeout(r, 500));
+             setPlayerAnim('');
          }
          
-         setPlayerPokemon(prev => prev ? { ...prev, currentHp: prev.currentHp - result.damageToPlayer } : null);
-      }
+         const newPlayerHp = Math.max(0, (playerPokemon?.currentHp || 0) - result.damageToPlayer);
+         setPlayerPokemon(prev => prev ? { ...prev, currentHp: newPlayerHp } : null);
 
-      if (result.isGameOver) {
-        setGameStatus(GameStatus.GAME_OVER);
-        if (result.winner === 'player') {
-          audioService.playVictorySound();
-          setLogs(prev => [...prev, "🏆 恭喜! 你赢了!"]);
-        } else {
-          audioService.playDefeatSound();
-          setLogs(prev => [...prev, "💀 很遗憾, 你输了..."]);
-        }
+         if (newPlayerHp <= 0) {
+            setGameStatus(GameStatus.GAME_OVER);
+            audioService.playDefeatSound();
+            setLogs(prev => [...prev, "💀 战斗失败... 眼前一黑..."]);
+         }
       }
 
     } catch (e) {
-      setLogs(prev => [...prev, "通信错误，请重试。"]);
       console.error(e);
+      setLogs(prev => [...prev, "通信错误，请重试。"]);
     } finally {
       setIsProcessing(false);
-      // Clean up floating numbers after a bit
-      setTimeout(() => {
-        setPlayerDamage(0);
-      }, 1500);
+      setTimeout(() => setPlayerDamage(0), 1500);
     }
-  }, [playerPokemon, opponentPokemon, isProcessing, gameStatus]);
+  }, [playerPokemon, opponentPokemon, isProcessing, gameStatus, currentChapter, selectedLevel, unlockedChapter, unlockedLevel]);
 
-  const resetGame = () => {
-    audioService.stopBGM();
-    setGameStatus(GameStatus.SELECTING);
-    setPlayerPokemon(null);
-    setOpponentPokemon(null);
-    setLogs([]);
-    setPlayerDamage(0);
-    setOpponentDamage(0);
-    setActiveEffect(null);
+  const returnToLevelSelect = () => {
+     setShowLevelUp(null);
+     setGameStatus(GameStatus.LEVEL_SELECT);
   };
 
-  // --- RENDER HELPERS ---
+  const returnToMainMenu = () => {
+     setGameStatus(GameStatus.MAIN_MENU);
+  };
 
-  const renderSelection = () => (
-    <div className="min-h-screen bg-gray-900 text-white relative overflow-hidden font-sans">
-       {/* Ambient Background */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-blue-900 via-gray-900 to-black opacity-80 z-0"></div>
-      <div className="absolute top-0 left-0 w-full h-full bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-10 z-0 mix-blend-overlay"></div>
-      
-      {/* Content */}
-      <div className="relative z-10 container mx-auto px-4 py-8 flex flex-col items-center">
+  // --- RENDERERS ---
+
+  const renderMainMenu = () => (
+    <div className="min-h-screen bg-gray-900 text-white relative overflow-hidden font-sans flex flex-col items-center justify-center">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-blue-900/40 via-gray-900 to-black z-0"></div>
+        <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/carbon-fibre.png')] opacity-20 z-0"></div>
         
-        {/* Top Controls */}
-        <div className="w-full flex justify-end mb-4">
+        {/* Top Right Buttons */}
+        <div className="absolute top-6 right-6 z-20 flex gap-4">
+            <button
+                onClick={() => setShowNotice(true)}
+                className="flex items-center justify-center w-12 h-12 bg-gray-800/50 hover:bg-gray-700/80 backdrop-blur-md rounded-full border border-gray-600 shadow-lg text-2xl transition-all hover:scale-110 active:scale-95"
+                title="游戏公告"
+            >
+                📢
+            </button>
+            <button
+                onClick={() => setShowHelp(true)}
+                className="flex items-center justify-center w-12 h-12 bg-gray-800/50 hover:bg-gray-700/80 backdrop-blur-md rounded-full border border-gray-600 shadow-lg text-2xl transition-all hover:scale-110 active:scale-95"
+                title="游戏说明"
+            >
+                ❓
+            </button>
+        </div>
+
+        <div className="relative z-10 flex flex-col items-center text-center p-4">
+          <div className="mb-16 animate-float">
+             <div className="text-6xl md:text-8xl font-gaming text-transparent bg-clip-text bg-gradient-to-br from-yellow-300 via-yellow-500 to-orange-500 drop-shadow-[0_4px_10px_rgba(234,179,8,0.5)]">
+               宝可梦
+             </div>
+             <div className="text-4xl md:text-6xl font-gaming text-white mt-2 drop-shadow-md">
+               AI 对决
+             </div>
+          </div>
+
           <button 
-            onClick={toggleMute} 
-            className="bg-gray-800/80 backdrop-blur-sm p-3 rounded-full border border-gray-600 hover:bg-gray-700 hover:border-yellow-400 transition-all shadow-lg"
-          >
-             {isMuted ? '🔇' : '🔊'}
-          </button>
-        </div>
-
-        {/* Title Section */}
-        <div className="text-center mb-10 animate-float">
-          <h1 className="text-5xl md:text-7xl font-gaming text-transparent bg-clip-text bg-gradient-to-b from-yellow-300 to-yellow-600 drop-shadow-[0_4px_4px_rgba(0,0,0,0.8)] mb-2">
-            宝可梦 AI 对战
-          </h1>
-          <p className="text-blue-300 text-lg tracking-widest uppercase font-bold text-shadow-sm">
-            选择你的伙伴 (CHOOSE YOUR PARTNER)
-          </p>
-        </div>
-
-        {/* Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6 w-full max-w-6xl">
-          {STARTER_POKEMON.map((p) => {
-            const config = TYPE_CONFIG[p.type] || TYPE_CONFIG[ElementType.Normal];
-            return (
-              <button
-                key={p.id}
-                onClick={() => startGame(p)}
-                className="group relative bg-gray-800/50 backdrop-blur-md rounded-2xl p-4 border border-gray-700 hover:border-yellow-400/80 transition-all duration-300 transform hover:-translate-y-2 hover:shadow-[0_0_20px_rgba(250,204,21,0.3)] flex flex-col items-center overflow-hidden"
-              >
-                {/* Card Bg Shine */}
-                <div className={`absolute inset-0 opacity-0 group-hover:opacity-20 transition-opacity duration-500 bg-gradient-to-t ${p.color} via-transparent to-transparent`}></div>
-                
-                <div className="relative z-10 flex flex-col items-center w-full">
-                  <div className="w-24 h-24 md:w-32 md:h-32 mb-4 relative flex items-center justify-center">
-                    <div className="absolute inset-0 bg-white/10 rounded-full filter blur-xl opacity-0 group-hover:opacity-100 transition-opacity"></div>
-                    <img 
-                      src={p.spriteFront} 
-                      alt={p.name} 
-                      className="w-full h-full object-contain pixelated drop-shadow-lg group-hover:scale-110 transition-transform duration-300" 
-                    />
-                  </div>
-                  
-                  <h3 className="text-lg md:text-xl font-bold text-gray-100 group-hover:text-yellow-300 transition-colors mb-2 text-center">
-                    {p.name.split(' ')[0]}
-                  </h3>
-                  
-                  <div className={`px-3 py-1 rounded-full text-xs font-bold uppercase shadow-sm border border-white/10 flex items-center gap-1 ${config.bg} ${config.text}`}>
-                    <span>{config.icon}</span>
-                    <span>{config.label}</span>
-                  </div>
-
-                  {/* HP Stat Preview */}
-                  <div className="mt-3 w-full bg-gray-900/50 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-green-500 h-full w-3/4 opacity-50"></div>
-                  </div>
-                </div>
-              </button>
-            );
-          })}
+              onClick={handleStartGameClick}
+              className="group relative px-12 py-5 bg-gradient-to-r from-blue-600 to-blue-500 hover:from-blue-500 hover:to-blue-400 text-white font-bold text-2xl rounded-2xl shadow-[0_0_30px_rgba(37,99,235,0.5)] transform transition hover:scale-105 active:scale-95 border-2 border-blue-400"
+            >
+              <span className="relative z-10 flex items-center justify-center gap-3">
+                 <span className="animate-bounce">🎮</span> 开始冒险
+              </span>
+              <div className="absolute inset-0 rounded-2xl bg-white opacity-0 group-hover:opacity-20 blur-md transition-opacity"></div>
+            </button>
+            
+          <div className="mt-4 text-gray-400 text-sm font-bold bg-black/30 px-3 py-1 rounded-full border border-white/10">
+             当前游戏版本1.0
+          </div>
+          
+          <div className="mt-20 flex gap-4 text-gray-500 text-sm font-mono tracking-widest opacity-60">
+             <span>rRuiwang</span>
+          </div>
         </div>
         
-        <div className="mt-12 text-gray-500 text-sm font-mono text-center">
-           Powered by Google Gemini 2.5 Flash
-        </div>
-
-      </div>
+        {/* Notice Modal */}
+        {showNotice && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm animate-fade-in" onClick={() => setShowNotice(false)}>
+                <div className="bg-gray-900 p-6 rounded-2xl border border-yellow-500/50 max-w-sm w-full shadow-[0_0_30px_rgba(234,179,8,0.2)] transform scale-100 transition-all" onClick={e => e.stopPropagation()}>
+                    <div className="flex justify-between items-center mb-4 border-b border-gray-700 pb-2">
+                        <h3 className="text-xl font-bold text-yellow-400 flex items-center gap-2">📢 游戏公告</h3>
+                        <button onClick={() => setShowNotice(false)} className="text-gray-400 hover:text-white">✕</button>
+                    </div>
+                    <div className="text-gray-300 space-y-4 mb-6">
+                        <div>
+                            <h4 className="font-bold text-white text-sm mb-1">Version 1.0</h4>
+                            <p className="text-sm text-gray-400 bg-gray-800 p-3 rounded-lg border border-gray-700">
+                                1.0版本更新内容：游戏上线
+                            </p>
+                        </div>
+                    </div>
+                    <button onClick={() => setShowNotice(false)} className="w-full py-2 bg-yellow-600 hover:bg-yellow-500 text-white font-bold rounded-lg shadow-lg">
+                        知道了
+                    </button>
+                </div>
+            </div>
+        )}
     </div>
   );
 
+  const renderSelection = () => (
+    <div className="min-h-screen bg-gray-900 text-white relative overflow-hidden font-sans flex flex-col">
+       <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-blue-900 via-gray-900 to-black opacity-80 z-0"></div>
+       
+       <div className="relative z-10 container mx-auto px-4 py-8 flex flex-col items-center flex-grow">
+          {/* Top Bar with Nav */}
+          <div className="w-full flex flex-col md:flex-row justify-between items-center mb-8 max-w-6xl gap-4">
+             <button onClick={returnToMainMenu} className="text-gray-400 hover:text-white flex items-center gap-2 font-bold self-start md:self-auto">
+               ← 主页
+             </button>
+             
+             {/* Center/Right Actions */}
+             <div className="flex flex-wrap items-center gap-4 justify-center">
+               <button onClick={() => setGameStatus(GameStatus.POKEMON_CENTER)} className="bg-pink-600 hover:bg-pink-500 px-4 py-2 rounded-xl font-bold shadow-lg flex items-center gap-2 text-sm md:text-base">
+                  🏥 宝可梦中心
+               </button>
+               <button onClick={() => setGameStatus(GameStatus.POKEDEX)} className="bg-red-600 hover:bg-red-500 px-4 py-2 rounded-xl font-bold shadow-lg flex items-center gap-2 text-sm md:text-base">
+                  📖 图鉴
+               </button>
+               
+               <div className="h-8 w-[1px] bg-gray-600 mx-2 hidden md:block"></div>
+
+               <div className="bg-yellow-500/20 px-4 py-2 rounded-full text-yellow-300 font-bold border border-yellow-500/50 flex items-center gap-2">
+                 <span>💰</span>{coins}
+               </div>
+               <button onClick={toggleMute} className="text-xl p-2 bg-gray-800 rounded-full border border-gray-700 hover:bg-gray-700">{isMuted ? '🔇' : '🔊'}</button>
+             </div>
+          </div>
+
+          <h2 className="text-4xl font-gaming text-yellow-400 mb-8 drop-shadow-md">选择你的搭档</h2>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-6 w-full max-w-5xl overflow-y-auto pb-4 custom-scrollbar" style={{maxHeight: 'calc(100vh - 200px)'}}>
+            {playerRoster.map((p) => {
+               const config = TYPE_CONFIG[p.type] || TYPE_CONFIG[ElementType.Normal];
+               return (
+                 <button
+                   key={p.id}
+                   onClick={() => handleSelectPartner(p.id)}
+                   className="group bg-gray-800/80 backdrop-blur rounded-2xl p-4 border border-gray-700 hover:border-yellow-400 hover:-translate-y-2 transition-all flex flex-col items-center shadow-lg"
+                 >
+                    <div className="w-32 h-32 relative mb-2">
+                       <img src={p.spriteFront} alt={p.name} className="w-full h-full object-contain pixelated group-hover:scale-110 transition-transform" />
+                    </div>
+                    <div className="text-xl font-bold mb-1">{p.name.split(' ')[0]}</div>
+                    <div className={`text-xs px-2 py-0.5 rounded ${config.bg} text-white font-bold uppercase`}>{config.label}</div>
+                    <div className="mt-2 text-xs text-gray-400">Lv.{p.level}</div>
+                 </button>
+               );
+            })}
+          </div>
+
+       </div>
+    </div>
+  );
+
+  const renderLevelSelect = () => {
+    return (
+      <div className="min-h-screen bg-gray-900 text-white relative overflow-hidden font-sans flex flex-col">
+         {/* Map Background */}
+         <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10 z-0"></div>
+         <div className={`absolute inset-0 bg-gradient-to-br ${CHAPTERS[currentChapter-1].bg} opacity-20 z-0 transition-colors duration-500`}></div>
+
+         <div className="relative z-10 container mx-auto px-4 py-6 flex flex-col h-screen">
+            {/* Header */}
+            <div className="flex justify-between items-center mb-6">
+               <button onClick={() => setGameStatus(GameStatus.SELECTING)} className="bg-gray-800 hover:bg-gray-700 px-4 py-2 rounded-lg font-bold border border-gray-600">
+                  ← 更换宝可梦
+               </button>
+               <h1 className="text-2xl font-bold flex items-center gap-2">
+                  <span>🗺️</span> 关卡选择
+               </h1>
+               <div className="w-24"></div> 
+            </div>
+
+            {/* Chapter Tabs */}
+            <div className="flex justify-center gap-2 mb-8">
+               {CHAPTERS.map(chap => {
+                 const isLocked = chap.id > unlockedChapter;
+                 const isActive = currentChapter === chap.id;
+                 return (
+                   <button
+                     key={chap.id}
+                     disabled={isLocked}
+                     onClick={() => setCurrentChapter(chap.id)}
+                     className={`px-4 py-2 md:px-8 md:py-3 rounded-t-xl font-bold text-sm md:text-lg transition-all border-b-4 
+                        ${isActive 
+                           ? 'bg-gray-800 text-white border-yellow-400' 
+                           : isLocked 
+                              ? 'bg-gray-900/50 text-gray-600 border-gray-800 cursor-not-allowed' 
+                              : 'bg-gray-800/50 text-gray-400 border-gray-700 hover:bg-gray-800'
+                        }`}
+                   >
+                      {isLocked ? '🔒 ' : ''} {chap.title}
+                   </button>
+                 )
+               })}
+            </div>
+
+            {/* Level Grid */}
+            <div className="flex-grow bg-gray-800/80 backdrop-blur rounded-2xl p-6 md:p-12 shadow-2xl border border-gray-700 flex flex-col items-center">
+                <div className="text-center mb-8">
+                   <h2 className={`text-3xl font-bold mb-2 ${CHAPTERS[currentChapter-1].color}`}>
+                      {CHAPTERS[currentChapter-1].title}
+                   </h2>
+                   <p className="text-gray-400">{CHAPTERS[currentChapter-1].desc}</p>
+                </div>
+
+                <div className="grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 md:gap-8 max-w-4xl w-full">
+                   {Array.from({ length: CHAPTERS[currentChapter-1].levels }).map((_, idx) => {
+                      const levelNum = idx + 1;
+                      const isLocked = (currentChapter > unlockedChapter) || (currentChapter === unlockedChapter && levelNum > unlockedLevel);
+                      const isBoss = levelNum === CHAPTERS[currentChapter-1].levels;
+
+                      return (
+                        <button
+                           key={levelNum}
+                           disabled={isLocked}
+                           onClick={() => startLevelBattle(currentChapter, levelNum)}
+                           className={`
+                              aspect-square rounded-xl flex flex-col items-center justify-center relative border-2 transition-all transform
+                              ${isLocked 
+                                 ? 'bg-gray-900 border-gray-800 text-gray-700 cursor-not-allowed' 
+                                 : 'bg-gradient-to-br from-gray-700 to-gray-800 hover:scale-110 hover:shadow-[0_0_15px_rgba(255,255,255,0.2)] cursor-pointer ' + (isBoss ? 'border-red-500' : 'border-gray-500')
+                              }
+                           `}
+                        >
+                           {isLocked ? (
+                              <span className="text-2xl">🔒</span>
+                           ) : (
+                              <>
+                                 <span className={`text-2xl md:text-3xl font-black ${isBoss ? 'text-red-500' : 'text-white'}`}>
+                                    {levelNum}
+                                 </span>
+                                 {isBoss && <span className="text-[10px] text-red-400 uppercase font-bold mt-1">BOSS</span>}
+                              </>
+                           )}
+                        </button>
+                      );
+                   })}
+                </div>
+            </div>
+         </div>
+      </div>
+    );
+  };
+
   const renderBattle = () => {
     if (!playerPokemon || !opponentPokemon) return null;
+    const oppTypeConfig = TYPE_CONFIG[opponentPokemon.type];
+    const opponentWeaknesses = Object.entries(GAME_TYPE_CHART)
+        .filter(([t, c]) => (c[opponentPokemon.type] ?? 1) > 1).map(([t]) => t);
 
     return (
       <div className="min-h-screen flex flex-col bg-gray-900 overflow-hidden relative font-sans">
-        
-        {/* --- Battle Background --- */}
+        {/* Battle Environment */}
         <div className="absolute inset-0 z-0">
-            {/* Sky */}
-            <div className="absolute top-0 left-0 w-full h-3/5 bg-gradient-to-b from-sky-400 via-sky-300 to-blue-200">
-               {/* Clouds */}
-               <div className="absolute top-10 left-10 w-20 h-8 bg-white/60 rounded-full blur-xl"></div>
-               <div className="absolute top-20 right-20 w-32 h-10 bg-white/40 rounded-full blur-xl"></div>
-            </div>
-            {/* Ground */}
-            <div className="absolute bottom-0 left-0 w-full h-2/5 bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-green-500 via-green-700 to-green-900 relative">
-                 {/* Grass texture effect */}
-                 <div className="absolute inset-0 opacity-20 bg-[url('https://www.transparenttextures.com/patterns/diagmonds-light.png')]"></div>
-            </div>
+             {/* Dynamic background based on chapter */}
+             <div className={`absolute top-0 w-full h-3/5 ${currentChapter === 1 ? 'bg-sky-300' : currentChapter === 2 ? 'bg-indigo-900' : 'bg-red-900'}`}></div>
+             <div className={`absolute bottom-0 w-full h-2/5 ${currentChapter === 1 ? 'bg-green-700' : currentChapter === 2 ? 'bg-slate-800' : 'bg-orange-900'}`}></div>
+             <div className="absolute inset-0 bg-black/20"></div>
         </div>
 
-        {/* Battle Arena */}
         <div className="flex-grow flex flex-col max-w-6xl mx-auto w-full p-2 md:p-4 relative z-10">
-          
-          {/* Header */}
-          <header className="flex justify-between items-center py-2 mb-4">
-             <div className="flex items-center gap-2 bg-black/30 px-4 py-1 rounded-full backdrop-blur-sm">
-               <span className="text-2xl">⚔️</span>
-               <h1 className="text-xl md:text-2xl font-gaming text-white tracking-wider">VS</h1>
-             </div>
-             <div className="flex gap-4 items-center">
-                 <button onClick={toggleMute} className="text-xl p-2 bg-black/20 hover:bg-black/40 rounded-full transition-colors backdrop-blur-sm">
-                    {isMuted ? '🔇' : '🔊'}
-                 </button>
-                 <button onClick={resetGame} className="text-xs md:text-sm text-white bg-red-600/80 hover:bg-red-500 px-4 py-1.5 rounded-full shadow-lg transition-all font-bold">
-                    逃跑 (Run)
-                 </button>
-             </div>
-          </header>
+           {/* Top Bar */}
+           <div className="flex justify-between items-center mb-4 text-white drop-shadow-md">
+              <div className="font-gaming text-lg bg-black/40 px-3 py-1 rounded-full">
+                 第 {currentChapter} 章 - 第 {selectedLevel} 关
+              </div>
+              <div className="flex gap-4">
+                 <button onClick={toggleMute} className="text-xl bg-black/40 p-2 rounded-full">{isMuted ? '🔇' : '🔊'}</button>
+                 <button onClick={returnToLevelSelect} className="text-sm bg-red-600 px-3 py-1.5 rounded-full font-bold">逃跑</button>
+              </div>
+           </div>
 
-          {/* Top Half: Visual Arena */}
-          <div className="flex-grow relative min-h-[300px] md:min-h-[400px]">
-             
-             {/* Opponent (Top Right) */}
-             <div className="absolute top-4 right-4 md:top-8 md:right-12 flex flex-col items-end z-20 w-48 md:w-64">
-                <HealthBar 
-                    current={opponentPokemon.currentHp} 
-                    max={opponentPokemon.maxHp} 
-                    label={opponentPokemon.name} 
-                />
-             </div>
-             
-             <div className="absolute top-24 right-8 md:top-32 md:right-24 z-10">
-                <div className={`relative ${opponentAnim} transition-transform duration-300`}>
-                  {/* Skill Effect Overlay */}
-                  {activeEffect?.target === 'opponent' && (
-                    <SkillEffect type={activeEffect.type} />
-                  )}
-                  
-                  <DamageFloater amount={opponentDamage} />
-                  <img 
-                    src={opponentPokemon.spriteFront} 
-                    alt={opponentPokemon.name} 
-                    className="w-32 h-32 md:w-56 md:h-56 object-contain pixelated drop-shadow-2xl z-10 relative animate-float"
-                    style={{ animationDuration: '4s' }}
-                  />
-                  {/* Shadow Base */}
-                  <div className="w-24 h-6 md:w-40 md:h-8 bg-black opacity-40 rounded-[50%] absolute -bottom-2 left-1/2 transform -translate-x-1/2 blur-sm z-0"></div>
-                </div>
-             </div>
-
-
-             {/* Player (Bottom Left) */}
-             <div className="absolute bottom-4 left-4 md:bottom-8 md:left-12 flex flex-col items-start z-20 w-48 md:w-64">
-                <HealthBar 
-                    current={playerPokemon.currentHp} 
-                    max={playerPokemon.maxHp} 
-                    label={playerPokemon.name} 
-                />
-                 {/* Player HUD Experience Bar (Decorative) */}
-                 <div className="w-full h-1 bg-gray-900/80 mt-1 rounded overflow-hidden border border-gray-600/50">
-                    <div className="w-3/4 h-full bg-blue-400"></div>
-                 </div>
-             </div>
-
-             <div className="absolute bottom-24 left-8 md:bottom-28 md:left-24 z-10">
-                <div className={`relative ${playerAnim} transition-transform duration-300`}>
-                   {/* Skill Effect Overlay */}
-                   {activeEffect?.target === 'player' && (
-                    <SkillEffect type={activeEffect.type} />
-                  )}
-
-                  <DamageFloater amount={playerDamage} />
-                  <img 
-                    src={playerPokemon.spriteBack} 
-                    alt={playerPokemon.name} 
-                    className="w-32 h-32 md:w-56 md:h-56 object-contain pixelated drop-shadow-2xl z-10 relative animate-float"
-                    style={{ animationDuration: '5s' }}
-                  />
-                  {/* Shadow Base */}
-                  <div className="w-24 h-6 md:w-40 md:h-8 bg-black opacity-40 rounded-[50%] absolute -bottom-2 left-1/2 transform -translate-x-1/2 blur-sm z-0"></div>
-                </div>
-             </div>
-          </div>
-
-          {/* Bottom Half: Control Panel (Console Style) */}
-          <div className="mt-4 bg-gray-800/95 backdrop-blur-xl rounded-t-3xl border-t-4 border-gray-600 shadow-[0_-10px_50px_rgba(0,0,0,0.6)] p-4 md:p-6 pb-8">
-            <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6">
-              
-              {/* Left: Battle Log */}
-              <div className="lg:col-span-1 order-2 lg:order-1 h-32 md:h-auto">
-                 <div className="h-full bg-black/60 rounded-lg p-1 border border-gray-700 shadow-inner">
-                    <BattleLog logs={logs} />
+           {/* Arena */}
+           <div className="flex-grow relative min-h-[300px]">
+              {/* Opponent */}
+              <div className="absolute top-4 right-4 flex flex-col items-end z-20 w-48">
+                 <HealthBar current={opponentPokemon.currentHp} max={opponentPokemon.maxHp} label={`Lv.${opponentPokemon.level} ${opponentPokemon.name}`} type={opponentPokemon.type} />
+                 <div className="flex gap-1 mt-1 justify-end">
+                    <span className={`text-[10px] px-1.5 rounded text-white ${oppTypeConfig.bg} font-bold`}>{oppTypeConfig.label}</span>
+                    {opponentWeaknesses.map(t => <span key={t} className="text-lg" title={`Weak to ${t}`}>{TYPE_CONFIG[t].icon}</span>)}
                  </div>
               </div>
+              <div className={`absolute top-20 right-8 z-10 ${opponentAnim}`}>
+                 {activeEffect?.target === 'opponent' && <SkillEffect type={activeEffect.type} />}
+                 <DamageFloater amount={opponentDamage} />
+                 <img src={opponentPokemon.spriteFront} className={`w-32 h-32 md:w-56 md:h-56 object-contain pixelated drop-shadow-2xl ${!opponentAnim ? 'animate-float' : ''}`} alt="Opponent" />
+                 <div className="w-32 h-6 bg-black/40 rounded-[100%] absolute bottom-0 left-1/2 -translate-x-1/2 blur-sm"></div>
+              </div>
 
-              {/* Right: Skills / Actions */}
-              <div className="lg:col-span-2 order-1 lg:order-2 flex flex-col justify-center">
-                 {gameStatus === GameStatus.GAME_OVER ? (
-                   <div className="flex justify-center items-center h-full">
-                      <button 
-                        onClick={resetGame}
-                        className="px-12 py-6 bg-gradient-to-r from-yellow-500 to-yellow-600 hover:from-yellow-400 hover:to-yellow-500 text-black font-black text-2xl rounded-xl shadow-[0_0_20px_rgba(234,179,8,0.5)] transform transition hover:scale-105 active:scale-95"
-                      >
-                        🔄 再次挑战 (Play Again)
-                      </button>
-                   </div>
-                 ) : (
-                    <>
-                      <div className="text-gray-400 text-xs uppercase tracking-widest mb-2 font-bold ml-1">战斗菜单 (Command Menu)</div>
-                      <div className="grid grid-cols-2 gap-3 md:gap-4">
-                        {playerPokemon.moves.map((move) => {
-                          const config = TYPE_CONFIG[move.type] || TYPE_CONFIG[ElementType.Normal];
-                          return (
-                            <button
-                              key={move.name}
-                              onClick={() => handleMove(move.name, move.type)}
-                              disabled={isProcessing}
-                              className={`
-                                group relative overflow-hidden p-3 rounded-xl border-b-4 transition-all duration-200 text-left flex flex-col justify-between min-h-[80px]
-                                ${isProcessing 
-                                  ? 'bg-gray-700 border-gray-600 cursor-not-allowed opacity-60' 
-                                  : `${config.bg} ${config.border} hover:translate-y-[1px] hover:border-b-2 active:translate-y-[2px] active:border-b-0`
-                                }
-                              `}
-                            >
-                              {/* Background Shine */}
-                              <div className="absolute top-0 right-0 p-4 opacity-10 transform translate-x-4 -translate-y-4 group-hover:scale-150 transition-transform duration-500">
-                                <span className="text-6xl">{config.icon}</span>
-                              </div>
-
-                              {/* Content */}
-                              <div className="relative z-10">
-                                <div className="font-black text-white text-shadow-sm text-sm md:text-lg flex justify-between items-center">
-                                  <span>{move.name.split(' ')[0]}</span> 
-                                </div>
-                                <div className="text-[10px] md:text-xs text-white/80 mt-1 font-mono uppercase flex items-center gap-1">
-                                  <span>{config.icon}</span> {config.label} <span className="mx-1">•</span> PWR {move.power}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </>
-                 )}
-                 {isProcessing && (
-                    <div className="absolute top-[-20px] left-1/2 transform -translate-x-1/2 bg-black/80 px-4 py-1 rounded-full text-yellow-400 text-xs md:text-sm animate-pulse font-mono border border-yellow-500/30 flex items-center gap-2 z-50">
-                        <div className="w-2 h-2 bg-yellow-400 rounded-full animate-bounce"></div>
-                        AI 正在思考对策...
+              {/* Player */}
+              <div className="absolute bottom-4 left-4 flex flex-col items-start z-20 w-52">
+                 <HealthBar current={playerPokemon.currentHp} max={playerPokemon.maxHp} label={`Lv.${playerPokemon.level} ${playerPokemon.name}`} type={playerPokemon.type} />
+                 <div className="bg-black/50 p-2 rounded-lg mt-1 w-full backdrop-blur-sm border border-white/10">
+                    <div className="text-[10px] text-blue-300 font-bold flex justify-between">
+                       <span>EXP</span> <span>{playerPokemon.xp}/{playerPokemon.toNextLevel}</span>
                     </div>
-                 )}
+                    <div className="w-full bg-gray-700 h-1 mt-1 rounded-full"><div className="bg-blue-500 h-full" style={{width: `${(playerPokemon.xp/playerPokemon.toNextLevel)*100}%`}}></div></div>
+                 </div>
               </div>
-            </div>
-          </div>
+              <div className={`absolute bottom-20 left-8 z-10 ${playerAnim}`}>
+                 {activeEffect?.target === 'player' && <SkillEffect type={activeEffect.type} />}
+                 <DamageFloater amount={playerDamage} />
+                 <img src={playerPokemon.spriteBack} className={`w-32 h-32 md:w-56 md:h-56 object-contain pixelated drop-shadow-2xl ${!playerAnim ? 'animate-float' : ''}`} alt="Player" />
+                 <div className="w-32 h-6 bg-black/40 rounded-[100%] absolute bottom-0 left-1/2 -translate-x-1/2 blur-sm"></div>
+              </div>
+           </div>
 
+           {/* Controls */}
+           <div className="mt-4 bg-gray-900/90 backdrop-blur-xl rounded-t-3xl border-t-2 border-gray-600 p-4 md:p-6 pb-10">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                 <div className="lg:col-span-1 h-32 bg-black/40 rounded p-1 border border-gray-700 overflow-hidden"><BattleLog logs={logs} /></div>
+                 <div className="lg:col-span-2 flex flex-col justify-center">
+                    {gameStatus === GameStatus.GAME_OVER ? (
+                       <button onClick={returnToLevelSelect} className="w-full py-4 bg-yellow-500 hover:bg-yellow-400 text-black font-black text-2xl rounded-xl shadow-lg">
+                          {playerPokemon.currentHp > 0 ? '🎉 胜利! 继续冒险' : '💀 失败... 返回地图'}
+                       </button>
+                    ) : (
+                       <div className="grid grid-cols-2 gap-2">
+                          {playerPokemon.moves.map((move) => {
+                             const config = TYPE_CONFIG[move.type] || TYPE_CONFIG[ElementType.Normal];
+                             const eff = getEffectiveness(move.type, opponentPokemon.type);
+                             return (
+                                <button
+                                   key={move.name}
+                                   onClick={() => handleMove(move.name, move.type)}
+                                   disabled={isProcessing}
+                                   className={`p-3 rounded-xl border-b-4 text-left transition-all relative overflow-hidden ${isProcessing ? 'bg-gray-700 border-gray-600 opacity-50' : `${config.bg} ${config.border} hover:-translate-y-0.5 active:translate-y-0`}`}
+                                >
+                                   <div className="relative z-10 font-bold text-white flex justify-between">
+                                      <span>{move.name.split(' ')[0]}</span>
+                                      {eff > 1 && <span className="text-[10px] bg-red-500 px-1 rounded animate-pulse">效果绝佳</span>}
+                                   </div>
+                                   <div className="relative z-10 text-[10px] text-white/80">{config.icon} PWR {move.power}</div>
+                                   <div className="absolute right-0 bottom-0 text-5xl opacity-20">{config.icon}</div>
+                                </button>
+                             );
+                          })}
+                       </div>
+                    )}
+                 </div>
+              </div>
+           </div>
         </div>
+        
+        {/* Level Up Modal Overlay */}
+        {showLevelUp && (
+           <LevelUpModal 
+             oldStats={showLevelUp.oldStats} 
+             newStats={showLevelUp.newStats} 
+             onClose={() => setShowLevelUp(null)} 
+           />
+        )}
       </div>
     );
   };
 
   return (
     <>
+      {gameStatus === GameStatus.MAIN_MENU && renderMainMenu()}
       {gameStatus === GameStatus.SELECTING && renderSelection()}
+      {gameStatus === GameStatus.LEVEL_SELECT && renderLevelSelect()}
       {(gameStatus === GameStatus.BATTLE || gameStatus === GameStatus.GAME_OVER) && renderBattle()}
+      {gameStatus === GameStatus.POKEDEX && <Pokedex onBack={() => setGameStatus(GameStatus.SELECTING)} />}
+      {gameStatus === GameStatus.POKEMON_CENTER && (
+        <PokemonCenter 
+          roster={playerRoster} 
+          coins={coins}
+          onUpdatePokemon={handleUpdatePokemon}
+          onBack={() => setGameStatus(GameStatus.SELECTING)} 
+        />
+      )}
+      {showHelp && <HelpModal onClose={() => setShowHelp(false)} />}
     </>
   );
 }

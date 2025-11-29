@@ -16,74 +16,83 @@
         font-family: 'ZCOOL KuaiLe', cursive, sans-serif;
       }
 
-      /* Pokemon Shake Animation (Damage) */
-      @keyframes shake {
-        0% { transform: translate(1px, 1px) rotate(0deg); }
-        10% { transform: translate(-1px, -2px) rotate(-1deg); }
-        20% { transform: translate(-3px, 0px) rotate(1deg); }
-        30% { transform: translate(3px, 2px) rotate(0deg); }
-        40% { transform: translate(1px, -1px) rotate(1deg); }
-        50% { transform: translate(-1px, 2px) rotate(-1deg); }
-        60% { transform: translate(-3px, 1px) rotate(0deg); }
-        70% { transform: translate(3px, 1px) rotate(-1deg); }
-        80% { transform: translate(-1px, -1px) rotate(1deg); }
-        90% { transform: translate(1px, 2px) rotate(0deg); }
-        100% { transform: translate(1px, -2px) rotate(-1deg); }
+      /* --- NEW BATTLE ANIMATIONS --- */
+
+      /* 1. Charge Up (Pulsing) */
+      @keyframes charge-pulse {
+        0% { transform: scale(1); filter: brightness(1); }
+        50% { transform: scale(0.95); filter: brightness(1.3) contrast(1.2); }
+        100% { transform: scale(1); filter: brightness(1); }
       }
 
-      /* Attack Lunge Right (Player) */
-      @keyframes lunge-right {
-        0% { transform: translateX(0); }
-        30% { transform: translateX(-10px) scale(0.9); } /* Wind up */
-        50% { transform: translateX(60px) scale(1.1); } /* Strike */
-        100% { transform: translateX(0); }
+      /* 2. Attack Sequence Right (Player) */
+      /* Windup -> Fast Strike -> Recoil -> Return */
+      @keyframes attack-sequence-right {
+        0% { transform: translateX(0) scale(1) skewX(0); }
+        20% { transform: translateX(-30px) scale(0.9) skewX(-5deg); } /* Windup */
+        40% { transform: translateX(-30px) scale(0.9) skewX(-5deg); } /* Hold */
+        50% { transform: translateX(100px) scale(1.1) skewX(10deg); } /* Impact */
+        60% { transform: translateX(80px) scale(1.05); } /* Follow through */
+        100% { transform: translateX(0) scale(1) skewX(0); } /* Return */
       }
 
-      /* Attack Lunge Left (Opponent) */
-      @keyframes lunge-left {
-        0% { transform: translateX(0); }
-        30% { transform: translateX(10px) scale(0.9); }
-        50% { transform: translateX(-60px) scale(1.1); }
-        100% { transform: translateX(0); }
+      /* 3. Attack Sequence Left (Opponent) */
+      @keyframes attack-sequence-left {
+        0% { transform: translateX(0) scale(1) skewX(0); }
+        20% { transform: translateX(30px) scale(0.9) skewX(5deg); }
+        40% { transform: translateX(30px) scale(0.9) skewX(5deg); }
+        50% { transform: translateX(-100px) scale(1.1) skewX(-10deg); }
+        60% { transform: translateX(-80px) scale(1.05); }
+        100% { transform: translateX(0) scale(1) skewX(0); }
       }
 
-      /* Damage Flash Red */
-      @keyframes flash-red {
-        0% { filter: brightness(1); }
-        50% { filter: brightness(0.5) sepia(1) hue-rotate(-50deg) saturate(5); }
-        100% { filter: brightness(1); }
+      /* 4. Hit Reaction (Shake + Flash) */
+      @keyframes hit-shake {
+        0% { transform: translate(0, 0) rotate(0); filter: brightness(1); }
+        10% { transform: translate(-5px, -5px) rotate(-5deg); filter: brightness(3) sepia(1) saturate(5) hue-rotate(-50deg); } /* Flash White/Red */
+        20% { transform: translate(5px, 5px) rotate(5deg); }
+        30% { transform: translate(-5px, 0) rotate(-3deg); filter: brightness(1); }
+        40% { transform: translate(5px, 0) rotate(3deg); }
+        50% { transform: translate(-2px, 0) rotate(-1deg); }
+        100% { transform: translate(0, 0) rotate(0); }
+      }
+
+      /* Level Up Animations */
+      @keyframes spin-only {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
       }
       
-      /* Gentle Floating */
+      .animate-spin-slow {
+         animation: spin-only 10s linear infinite;
+      }
+
+      /* Legacy Animations (Keep for UI floaters etc) */
       @keyframes float {
         0% { transform: translateY(0px); }
         50% { transform: translateY(-10px); }
         100% { transform: translateY(0px); }
       }
 
-      /* Damage Number Floating */
       @keyframes float-damage {
         0% { opacity: 1; transform: translateY(0) scale(1); }
-        50% { opacity: 1; transform: translateY(-40px) scale(1.2); }
+        30% { transform: translateY(-30px) scale(1.5); } 
         100% { opacity: 0; transform: translateY(-80px) scale(1); }
       }
 
-      /* --- Skill Effects --- */
+      /* --- Skill Effects (Elemental) --- */
 
-      /* Fire Burn */
       @keyframes fire-burn {
         0% { transform: scale(0.5) translateY(0); opacity: 0.8; }
-        100% { transform: scale(1.5) translateY(-40px); opacity: 0; }
+        100% { transform: scale(1.5) translateY(-60px); opacity: 0; }
       }
 
-      /* Water Splash */
       @keyframes water-splash {
         0% { transform: scale(0.5); opacity: 0.8; box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
-        70% { transform: scale(1.5); opacity: 0; box-shadow: 0 0 0 20px rgba(59, 130, 246, 0); }
+        70% { transform: scale(1.5); opacity: 0; box-shadow: 0 0 0 30px rgba(59, 130, 246, 0); }
         100% { transform: scale(1.5); opacity: 0; }
       }
 
-      /* Electric Flash */
       @keyframes electric-flash {
         0% { opacity: 0; transform: scale(0.8) rotate(0deg); }
         10% { opacity: 1; }
@@ -94,40 +103,38 @@
         100% { opacity: 0; transform: scale(1.5); }
       }
 
-      /* Grass Leaf Spin */
       @keyframes leaf-spin {
         0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
         20% { opacity: 1; }
         100% { transform: translate(var(--tx), var(--ty)) rotate(720deg); opacity: 0; }
       }
 
-      /* Psychic Wave */
       @keyframes psychic-wave {
         0% { transform: scale(0.2); opacity: 1; border-width: 10px; }
-        100% { transform: scale(2); opacity: 0; border-width: 0px; }
+        100% { transform: scale(2.5); opacity: 0; border-width: 0px; }
       }
       
-      /* Normal Impact */
       @keyframes normal-impact {
-        0% { transform: scale(0.5); opacity: 1; }
-        50% { transform: scale(1.5); opacity: 1; }
-        100% { transform: scale(2); opacity: 0; }
+        0% { transform: scale(0.2); opacity: 1; }
+        40% { transform: scale(1.8); opacity: 0.8; }
+        100% { transform: scale(2.2); opacity: 0; }
       }
 
-      .animate-shake {
-        animation: shake 0.5s;
+      /* Utility Classes for Animation */
+      .animate-charge {
+        animation: charge-pulse 0.4s ease-in-out infinite;
       }
 
-      .animate-lunge-right {
-        animation: lunge-right 0.4s ease-in-out;
+      .animate-attack-right {
+        animation: attack-sequence-right 0.6s cubic-bezier(0.1, 0.7, 1.0, 0.1);
       }
 
-      .animate-lunge-left {
-        animation: lunge-left 0.4s ease-in-out;
+      .animate-attack-left {
+        animation: attack-sequence-left 0.6s cubic-bezier(0.1, 0.7, 1.0, 0.1);
       }
       
-      .animate-flash-red {
-        animation: flash-red 0.3s ease-out;
+      .animate-hit {
+        animation: hit-shake 0.5s ease-out;
       }
 
       .animate-float {
@@ -142,9 +149,25 @@
         transition: width 0.5s ease-in-out;
       }
       
-      /* Pixelated scaling for sprites */
       .pixelated {
         image-rendering: pixelated;
+      }
+      
+      /* Custom Scrollbar */
+      .custom-scrollbar::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-track {
+        background: rgba(0, 0, 0, 0.2);
+        border-radius: 4px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, 0.2);
+        border-radius: 4px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+        background: rgba(255, 255, 255, 0.4);
       }
     </style>
   <script type="importmap">
