@@ -1,0 +1,5 @@
+{
+  "name": "宝可梦对战",
+  "description": "回合制宝可梦对战游戏。选择你的伙伴，与 AI 进行对战！",
+  "requestFramePermissions": []
+}

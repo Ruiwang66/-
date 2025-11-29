@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>宝可梦 AI 对战</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap');
+      
+      body {
+        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      }
+      
+      .font-gaming {
+        font-family: 'ZCOOL KuaiLe', cursive, sans-serif;
+      }
+
+      /* Pokemon Shake Animation (Damage) */
+      @keyframes shake {
+        0% { transform: translate(1px, 1px) rotate(0deg); }
+        10% { transform: translate(-1px, -2px) rotate(-1deg); }
+        20% { transform: translate(-3px, 0px) rotate(1deg); }
+        30% { transform: translate(3px, 2px) rotate(0deg); }
+        40% { transform: translate(1px, -1px) rotate(1deg); }
+        50% { transform: translate(-1px, 2px) rotate(-1deg); }
+        60% { transform: translate(-3px, 1px) rotate(0deg); }
+        70% { transform: translate(3px, 1px) rotate(-1deg); }
+        80% { transform: translate(-1px, -1px) rotate(1deg); }
+        90% { transform: translate(1px, 2px) rotate(0deg); }
+        100% { transform: translate(1px, -2px) rotate(-1deg); }
+      }
+
+      /* Attack Lunge Right (Player) */
+      @keyframes lunge-right {
+        0% { transform: translateX(0); }
+        30% { transform: translateX(-10px) scale(0.9); } /* Wind up */
+        50% { transform: translateX(60px) scale(1.1); } /* Strike */
+        100% { transform: translateX(0); }
+      }
+
+      /* Attack Lunge Left (Opponent) */
+      @keyframes lunge-left {
+        0% { transform: translateX(0); }
+        30% { transform: translateX(10px) scale(0.9); }
+        50% { transform: translateX(-60px) scale(1.1); }
+        100% { transform: translateX(0); }
+      }
+
+      /* Damage Flash Red */
+      @keyframes flash-red {
+        0% { filter: brightness(1); }
+        50% { filter: brightness(0.5) sepia(1) hue-rotate(-50deg) saturate(5); }
+        100% { filter: brightness(1); }
+      }
+      
+      /* Gentle Floating */
+      @keyframes float {
+        0% { transform: translateY(0px); }
+        50% { transform: translateY(-10px); }
+        100% { transform: translateY(0px); }
+      }
+
+      /* Damage Number Floating */
+      @keyframes float-damage {
+        0% { opacity: 1; transform: translateY(0) scale(1); }
+        50% { opacity: 1; transform: translateY(-40px) scale(1.2); }
+        100% { opacity: 0; transform: translateY(-80px) scale(1); }
+      }
+
+      /* --- Skill Effects --- */
+
+      /* Fire Burn */
+      @keyframes fire-burn {
+        0% { transform: scale(0.5) translateY(0); opacity: 0.8; }
+        100% { transform: scale(1.5) translateY(-40px); opacity: 0; }
+      }
+
+      /* Water Splash */
+      @keyframes water-splash {
+        0% { transform: scale(0.5); opacity: 0.8; box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
+        70% { transform: scale(1.5); opacity: 0; box-shadow: 0 0 0 20px rgba(59, 130, 246, 0); }
+        100% { transform: scale(1.5); opacity: 0; }
+      }
+
+      /* Electric Flash */
+      @keyframes electric-flash {
+        0% { opacity: 0; transform: scale(0.8) rotate(0deg); }
+        10% { opacity: 1; }
+        20% { opacity: 0; }
+        30% { opacity: 1; transform: scale(1.2) rotate(15deg); }
+        40% { opacity: 0; }
+        50% { opacity: 1; transform: scale(1.1) rotate(-15deg); }
+        100% { opacity: 0; transform: scale(1.5); }
+      }
+
+      /* Grass Leaf Spin */
+      @keyframes leaf-spin {
+        0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+        20% { opacity: 1; }
+        100% { transform: translate(var(--tx), var(--ty)) rotate(720deg); opacity: 0; }
+      }
+
+      /* Psychic Wave */
+      @keyframes psychic-wave {
+        0% { transform: scale(0.2); opacity: 1; border-width: 10px; }
+        100% { transform: scale(2); opacity: 0; border-width: 0px; }
+      }
+      
+      /* Normal Impact */
+      @keyframes normal-impact {
+        0% { transform: scale(0.5); opacity: 1; }
+        50% { transform: scale(1.5); opacity: 1; }
+        100% { transform: scale(2); opacity: 0; }
+      }
+
+      .animate-shake {
+        animation: shake 0.5s;
+      }
+
+      .animate-lunge-right {
+        animation: lunge-right 0.4s ease-in-out;
+      }
+
+      .animate-lunge-left {
+        animation: lunge-left 0.4s ease-in-out;
+      }
+      
+      .animate-flash-red {
+        animation: flash-red 0.3s ease-out;
+      }
+
+      .animate-float {
+        animation: float 3s ease-in-out infinite;
+      }
+
+      .animate-damage {
+        animation: float-damage 1.5s ease-out forwards;
+      }
+      
+      .hp-transition {
+        transition: width 0.5s ease-in-out;
+      }
+      
+      /* Pixelated scaling for sprites */
+      .pixelated {
+        image-rendering: pixelated;
+      }
+    </style>
+  <script type="importmap">
+{
+  "imports": {
+    "react/": "https://aistudiocdn.com/react@^19.2.0/",
+    "react": "https://aistudiocdn.com/react@^19.2.0",
+    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.30.0",
+    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/"
+  }
+}
+</script>
+</head>
+  <body class="bg-gray-900 text-white min-h-screen">
+    <div id="root"></div>
+  </body>
+</html>
